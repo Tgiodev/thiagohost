@@ -153,10 +153,11 @@ textarea:focus{border-color:var(--a);outline:0}
  </div>
  <div data-pane="inst:own" hidden>
   <div class="row" style="justify-content:space-between"><span class="dim">Mods en el server</span><label class="btn"><svg class="i" data-ic="upload"></svg>Subir .jar<input type="file" id="up" accept=".jar" multiple hidden></label></div>
+  <div id="drop" class="note" style="margin-top:12px;border:2px dashed var(--line);text-align:center;padding:28px">Arrastra aquí tus mods (.jar), todos los que quieras</div>
   <ul id="mods" style="margin-top:12px"></ul>
  </div>
  <div data-pane="inst:packs" hidden>
-  <div class="note">«Preparar .zip» descarga el modpack con todos sus mods y archivos y lo guarda aquí para que lo bajes. No se instala en el server.</div>
+  <div class="note">Cada modpack se guarda aquí como .zip para que lo bajes. Si coincide con la versión del server, también se instalan sus mods en él.</div>
   <div class="jobbox" data-kind="modpack" style="margin-bottom:12px"></div>
   <ul id="packlist"></ul>
  </div>
@@ -322,7 +323,26 @@ document.querySelectorAll('[data-p]').forEach(b=>b.onclick=async()=>{
 });
 
 // Mods
-$('up').onchange=async()=>{const f=new FormData();[...$('up').files].forEach(x=>f.append('files',x));say('Subiendo…');await api('/api/mods','POST',f);$('up').value='';say('Subido. '+restart);refresh()};
+let uploading=false;
+async function uploadMods(list){
+  const jars=[...list].filter(x=>x.name.toLowerCase().endsWith('.jar'));
+  if(!jars.length)return say('Solo se admiten archivos .jar');
+  if(uploading)return say('Espera a que termine la subida actual');
+  uploading=true;let ok=0;const failed=[],box=$('drop'),text=box.textContent;
+  for(const[i,x]of jars.entries()){
+    box.textContent=`Subiendo ${i+1} de ${jars.length}: ${x.name}`;
+    const f=new FormData();f.append('files',x,x.name.replace(/\.jar$/i,'.jar'));
+    try{await api('/api/mods','POST',f);ok++}catch{failed.push(x.name)}
+  }
+  uploading=false;box.textContent=text;refresh();
+  say(failed.length?`Subidos ${ok}. Fallaron: ${failed.join(', ')}`:`Subidos ${ok} mods. `+restart);
+}
+$('up').onchange=async()=>{await uploadMods($('up').files);$('up').value=''};
+// Soltar en cualquier parte de «Instalados»; fuera de ahí se evita que el navegador abra el archivo
+const dragFiles=e=>e.dataTransfer.types.includes('Files'),modsPane=$('drop').parentElement;
+addEventListener('dragover',e=>{if(!dragFiles(e))return;e.preventDefault();const inside=modsPane.contains(e.target);e.dataTransfer.dropEffect=inside?'copy':'none';$('drop').style.borderColor=inside?'var(--a)':'var(--line)'});
+addEventListener('dragleave',e=>{if(!e.relatedTarget)$('drop').style.borderColor='var(--line)'});
+addEventListener('drop',e=>{if(!dragFiles(e))return;e.preventDefault();$('drop').style.borderColor='var(--line)';if(modsPane.contains(e.target))uploadMods(e.dataTransfer.files)});
 
 // Jugadores
 async function cmd(c){await api('/api/command','POST',{cmd:c});say('Enviado: '+c);setTimeout(players,1500)}
@@ -410,7 +430,7 @@ function compat(){
   const k=inst.kind,m=[];
   if($('ld').value!==SERVER.loader||$('gv').value.trim()!==SERVER.mc)m.push(`Tu server corre ${SERVER.loader} ${SERVER.mc}; para instalar esto tendrías que cambiar de versión.`);
   if(k==='plugin'&&!PLUG.includes(SERVER.loader))m.push('Los plugins solo funcionan en Paper o Purpur.');
-  if(k==='modpack')m.push('El modpack se guarda como .zip en «Mis modpacks»; no se instala en el server.');
+  if(k==='modpack')m.push('Si coincide con tu server, el modpack se instala en él (apágalo antes) y además queda el .zip en «Mis modpacks».');
   m.push('Haz una copia del mundo antes de instalar o actualizar.');$('compat').textContent=m.join(' ');
 }
 const segOn=n=>document.querySelectorAll('[data-seg=inst] button').forEach(b=>b.classList.toggle('on',b.dataset.s===n));
@@ -440,7 +460,7 @@ function row(h){
   return el('div',{},el('div',{className:'res'},el('img',{src:h.icon_url||'data:,',alt:''}),el('div',{},el('b',{textContent:h.title}),el('p',{textContent:h.description})),
     el('span',{className:'dim num',title:'Descargas',textContent:compact(h.downloads)}),
     el('button',{className:'btn sm',textContent:'Vista previa',onclick:()=>preview(h,det)}),
-    el('button',{className:'btn sm primary',textContent:inst.kind==='modpack'?'Preparar .zip':'Instalar',onclick:e=>install(h,e.currentTarget)})),det);
+    el('button',{className:'btn sm primary',textContent:'Instalar',onclick:e=>install(h,e.currentTarget)})),det);
 }
 async function preview(h,det){
   det.hidden=!det.hidden;if(det.hidden||det.dataset.ok)return;det.dataset.ok=1;det.textContent='Cargando…';
@@ -456,7 +476,9 @@ async function preview(h,det){
 }
 async function install(h,b){
   const l=$('ld').value,v=$('gv').value.trim();
-  if(inst.kind==='modpack'){b.disabled=true;try{await api('/api/modpacks','POST',{slug:h.slug,loader:l,mc:v});say('Preparando el .zip de '+h.title+'…');segOn('packs');pane('inst','packs');pollJobs()}catch{}b.disabled=false;return}
+  if(inst.kind==='modpack'){const same=l===SERVER.loader&&v===SERVER.mc;
+    if(!confirm(same?`¿Instalar ${h.title} en el server?\n\nTus mods actuales se guardan en mods_guardados/.`:`Tu server corre ${SERVER.loader} ${SERVER.mc}, así que solo se preparará el .zip. ¿Seguir?`))return;
+    b.disabled=true;try{await api('/api/modpacks','POST',{slug:h.slug,loader:l,mc:v,install:same});say((same?'Instalando ':'Preparando el .zip de ')+h.title+'…');segOn('packs');pane('inst','packs');pollJobs()}catch{}b.disabled=false;return}
   if(l!==SERVER.loader||v!==SERVER.mc)return say(`Tu server corre ${SERVER.loader} ${SERVER.mc}. Cambia de versión primero.`);
   b.disabled=true;b.textContent='Instalando…';
   try{const d=await api('/api/modrinth','POST',{slug:h.slug});say(d.added.length?'Instalado: '+d.added.join(', ')+'. '+restart:'Ya estaba instalado.');b.textContent='Instalado';refresh()}
@@ -504,7 +526,7 @@ async function packs(){
   const d=await api('/api/modpacks');
   $('packlist').replaceChildren(...(d.packs.length?d.packs.map(p=>el('li',{},el('span',{},p.name,el('div',{className:'dim num',style:'font-size:.78rem',textContent:(p.size/1e6).toFixed(1)+' MB'})),
     el('a',{className:'btn sm primary',href:'/api/modpacks/'+encodeURIComponent(p.name)+'/download',textContent:'Descargar',style:'text-decoration:none'}),
-    el('button',{className:'btn sm danger',title:'Borrar',onclick:async()=>{if(confirm('¿Borrar '+p.name+'?')){await api('/api/modpacks/'+encodeURIComponent(p.name),'DELETE');packs()}}},icon('trash')))):[el('li',{className:'empty',textContent:'Aún no hay modpacks. Pulsa «Preparar .zip» en uno.'})]));
+    el('button',{className:'btn sm danger',title:'Borrar',onclick:async()=>{if(confirm('¿Borrar '+p.name+'?')){await api('/api/modpacks/'+encodeURIComponent(p.name),'DELETE');packs()}}},icon('trash')))):[el('li',{className:'empty',textContent:'Aún no hay modpacks. Pulsa «Instalar» en uno.'})]));
 }
 
 // ---- Mundo

@@ -591,7 +591,61 @@ def pack_file(f):
     return data
 
 
-def build_pack(job, project, loader, mc):
+PACK_DIRS = ("mods", "config", "defaultconfigs", "kubejs", "scripts")  # lo único que un modpack puede tocar en el server
+
+
+def server_off():
+    if active() not in ("inactive", "failed"):
+        raise ValueError("Apaga el server antes de instalar un modpack")
+
+
+def install_pack(job, z, idx, client_zip, project):
+    # Primero se arma todo aparte; el server solo se toca si no falló ninguna descarga
+    stage = ROOT / ".pack_nuevo"
+    shutil.rmtree(stage, ignore_errors=True)
+
+    def put(rel, data):
+        if PurePosixPath(rel).parts[0] in PACK_DIRS:
+            (stage / rel).parent.mkdir(parents=True, exist_ok=True)
+            (stage / rel).write_bytes(data)
+
+    try:
+        files = [f for f in idx["files"] if f.get("env", {}).get("server") != "unsupported"]
+        job.update(done=0, total=len(files))
+        with zipfile.ZipFile(client_zip) as cz:
+            have = set(cz.namelist())
+            for f in files:
+                job["msg"] = f"Instalando en el server ({job['done']}/{len(files)})"
+                rel = safe_rel(f["path"])
+                data = cz.read(rel) if rel in have else None
+                if data is None or hashlib.sha512(data).hexdigest() != f["hashes"]["sha512"]:
+                    data = pack_file(f)  # solo server: no venía en el zip del cliente
+                put(rel, data)
+                job["done"] += 1
+        for pre in ("overrides/", "server-overrides/"):  # server-overrides pisa a overrides
+            for info in z.infolist():
+                if info.filename.startswith(pre) and not info.is_dir():
+                    put(safe_rel(info.filename[len(pre):]), z.read(info))
+
+        server_off()
+        backup = ROOT / "mods_guardados" / f"antes-de-{secure_filename(project)}-{int(time.time())}"
+        backup.mkdir(parents=True)
+        if (ROOT / "mods").is_dir():
+            shutil.move(str(ROOT / "mods"), backup / "mods")
+        (ROOT / "mods").mkdir()
+        for src in [p for p in stage.rglob("*") if p.is_file()]:
+            rel = src.relative_to(stage)
+            dest = ROOT / rel
+            if dest.is_file():  # guarda la config que se va a pisar
+                (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dest, backup / rel)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            src.replace(dest)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def build_pack(job, project, loader, mc, install=False):
     q = urllib.parse.urlencode({"loaders": json.dumps(MR_LOADERS.get(loader, [loader])), "game_versions": json.dumps([mc])})
     versions = get_json(f"https://api.modrinth.com/v2/project/{urllib.parse.quote(project, safe='')}/version?{q}")
     v = next((x for x in versions if any(f["filename"].endswith(".mrpack") for f in x["files"])), None)
@@ -627,6 +681,9 @@ def build_pack(job, project, loader, mc):
                         f"Requiere: {json.dumps(idx.get('dependencies', {}))}\n"
                         "Instala el loader indicado y extrae este zip en la carpeta de tu instancia.\n")
         part.replace(final)
+        if install:
+            with zipfile.ZipFile(tmp) as z:
+                install_pack(job, z, idx, final, project)
     finally:
         tmp.unlink(missing_ok=True)
         part.unlink(missing_ok=True)
@@ -641,7 +698,12 @@ def modpack_create():
         raise ValueError("Datos inválidos")
     if shutil.disk_usage(ROOT).free < 3e9:
         raise ValueError("Queda poco espacio en disco")
-    start_job("modpack", project, lambda j: build_pack(j, project, loader, mc))
+    install = bool(b.get("install"))
+    if install:
+        if (loader, mc) != cfg() or loader in ("vanilla", "paper", "purpur"):
+            raise ValueError("El modpack no es compatible con el loader o la versión del server")
+        server_off()
+    start_job("modpack", project, lambda j: build_pack(j, project, loader, mc, install))
     return jsonify(ok=True)
 
 
