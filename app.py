@@ -380,14 +380,19 @@ def cached(key, fn, ttl=600):
 
 def download(url, dest, algo=None, digest=None):
     h = hashlib.new(algo) if algo else None
-    with fetch(url) as r, open(dest, "wb") as out:
-        for chunk in iter(lambda: r.read(1 << 16), b""):
-            out.write(chunk)
-            if h:
-                h.update(chunk)
-    if h and h.hexdigest() != digest:
-        Path(dest).unlink(missing_ok=True)
-        raise ValueError("La descarga está corrupta (el hash no coincide)")
+    dest = Path(dest)
+    part = dest.with_name(dest.name + ".part")  # no pisa el archivo bueno hasta terminar
+    try:
+        with fetch(url) as r, open(part, "wb") as out:
+            for chunk in iter(lambda: r.read(1 << 16), b""):
+                out.write(chunk)
+                if h:
+                    h.update(chunk)
+        if h and h.hexdigest() != digest:
+            raise ValueError("La descarga está corrupta (el hash no coincide)")
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 # ---------- Cambio de versión y loader ----------
@@ -497,7 +502,7 @@ def swap_mods(old, new):
     target.mkdir(exist_ok=True)
 
 
-def do_switch(job, loader, mc):
+def do_switch(job, loader, mc, clean=False):
     old = cfg()
     jar = None
     if loader in ("forge", "neoforge"):
@@ -532,6 +537,13 @@ def do_switch(job, loader, mc):
         tail = "-jar " + jar
     job["msg"] = "Aplicando el cambio…"
     swap_mods(old, (loader, mc))
+    if clean:  # reinstalación limpia: mods, plugins y configs van a mods_guardados/ (el mundo NO se toca)
+        backup = ROOT / "mods_guardados" / f"reinstalacion-{loader}-{mc}-{int(time.time())}"
+        for d in ("mods", "plugins", "config", "defaultconfigs", "kubejs", "scripts"):
+            if (ROOT / d).exists():
+                backup.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(ROOT / d), backup / d)
+        (ROOT / ("plugins" if loader in ("paper", "purpur") else "mods")).mkdir(exist_ok=True)
     if not (ROOT / "jvm.args").exists():
         (ROOT / "jvm.args").write_text("-Xms2G -Xmx4G\n")
     sh = ROOT / "start.sh"
@@ -546,6 +558,7 @@ def do_switch(job, loader, mc):
 @app.post("/api/version")
 def switch_version():
     loader, mc = request.json["loader"], request.json["mc"].strip()
+    reinstall, clean = bool(request.json.get("reinstall")), bool(request.json.get("clean"))
     if loader not in LOADERS:
         raise ValueError("Loader inválido")
     if not re.fullmatch(r"[0-9][0-9A-Za-z.\-]{0,24}", mc):
@@ -556,7 +569,9 @@ def switch_version():
         raise ValueError("Apaga el server antes de cambiar de versión")
     if shutil.disk_usage(ROOT).free < 3e9:
         raise ValueError("Queda poco espacio en disco")
-    start_job("switch", f"{loader} {mc}", lambda j: do_switch(j, loader, mc))
+    if (loader, mc) == cfg() and not reinstall:
+        raise ValueError("Ya estás en esa versión; usa Reinstalar")
+    start_job("switch", f"{loader} {mc}", lambda j: do_switch(j, loader, mc, clean))
     return jsonify(ok=True)
 
 
