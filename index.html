@@ -137,20 +137,28 @@ textarea:focus{border-color:var(--a);outline:0}
 </section>
 
 <section class="tab card" data-tab="Instalador" hidden>
- <div class="seg" data-seg="inst"><button data-s="mod" class="on">Mods</button><button data-s="modpack">Modpacks</button><button data-s="plugin">Plugins</button><button data-s="ver">Versiones</button><button data-s="own">Instalados</button></div>
+ <div class="seg" data-seg="inst"><button data-s="mod" class="on">Mods</button><button data-s="modpack">Modpacks</button><button data-s="plugin">Plugins</button><button data-s="ver">Versiones</button><button data-s="own">Instalados</button><button data-s="packs">Mis modpacks</button></div>
  <div data-pane="inst:find">
   <div class="note" id="compat"></div>
-  <form class="row" id="sf"><input id="q" class="grow" placeholder="Buscar en Modrinth, ej: lithium"><select id="ld" aria-label="Loader"><option>fabric<option>neoforge<option>forge<option>quilt<option>paper<option>purpur</select><input id="gv" value="1.21.1" style="width:84px" aria-label="Versión de Minecraft"><button class="btn primary">Buscar</button></form>
-  <label class="row dim" style="margin:12px 0"><input type="checkbox" class="sw" id="bk" checked>Hacer backup antes de instalar</label>
+  <form class="row" id="sf"><input id="q" class="grow" placeholder="Buscar en Modrinth, ej: lithium"><select id="ld" aria-label="Loader"><option>fabric<option>neoforge<option>forge<option>quilt<option>paper<option>purpur</select><input id="gv" list="mcv" value="1.21.1" style="width:96px" aria-label="Versión de Minecraft"><button class="btn primary">Buscar</button></form><datalist id="mcv"></datalist>
+  <p class="dim" id="rstate" style="margin:12px 0"></p>
   <div id="results"></div>
+  <button class="btn" id="more" hidden style="margin-top:12px">Cargar más</button>
  </div>
  <div data-pane="inst:ver" hidden>
-  <div class="note">Cambiar de software o de versión puede romper mods y mundos. Haz un backup antes. <span class="pill warn">Vista previa</span></div>
-  <div class="row"><select id="sw" aria-label="Software"><option>Vanilla<option>Paper<option>Purpur<option>Fabric<option>NeoForge<option>Forge</select><select id="mv" aria-label="Versión"><option>1.21.4<option>1.21.1<option>1.20.4<option>1.20.1</select><button class="btn primary" id="swgo">Cambiar versión</button></div>
+  <div class="note">Cambiar de versión reinstala el server y guarda tus mods actuales en <span class="mono">mods_guardados/</span> (se recuperan si vuelves a esa versión). Tu mundo no se toca, pero bajar de versión puede dañarlo: haz una copia antes.</div>
+  <p style="margin:0 0 12px">Versión actual: <b class="mono" id="cur">…</b></p>
+  <div class="row"><select id="sw" aria-label="Software"><option>vanilla<option>fabric<option>forge<option>neoforge<option>paper<option>purpur</select><select id="mv" aria-label="Versión"></select><button class="btn primary" id="swgo">Cambiar versión</button></div>
+  <div class="jobbox" data-kind="switch" style="margin-top:16px"></div>
  </div>
  <div data-pane="inst:own" hidden>
   <div class="row" style="justify-content:space-between"><span class="dim">Mods en el server</span><label class="btn"><svg class="i" data-ic="upload"></svg>Subir .jar<input type="file" id="up" accept=".jar" multiple hidden></label></div>
   <ul id="mods" style="margin-top:12px"></ul>
+ </div>
+ <div data-pane="inst:packs" hidden>
+  <div class="note">«Preparar .zip» descarga el modpack con todos sus mods y archivos y lo guarda aquí para que lo bajes. No se instala en el server.</div>
+  <div class="jobbox" data-kind="modpack" style="margin-bottom:12px"></div>
+  <ul id="packlist"></ul>
  </div>
 </section>
 <section class="tab" data-tab="Mundo" hidden>
@@ -239,7 +247,7 @@ function tab(name){
   document.querySelectorAll('[data-tab]').forEach(x=>x.hidden=x.dataset.tab!==name);
   document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.n===name));
   location.hash=name;
-  if(name==='Jugadores')players();if(name==='Ajustes'){settings();renderTasks()}if(name==='Archivos'){cloud();renderTree()}if(name==='Backups')renderBackups();if(name==='Mundo')initWorlds();if(name==='Instalador'){compat();refresh()}
+  if(name==='Jugadores')players();if(name==='Ajustes'){settings();renderTasks()}if(name==='Archivos'){cloud();renderTree()}if(name==='Backups')renderBackups();if(name==='Mundo')initWorlds();if(name==='Instalador'){srv().then(()=>{compat();find(true)});refresh();packs();pollJobs()}
 }
 TABS.forEach(([n,i])=>{const b=el('button',{onclick:()=>tab(n)},icon(i),n);b.dataset.n=n;$('nav').append(b)});
 
@@ -391,37 +399,113 @@ function seg(id,on){const s=document.querySelector(`[data-seg=${id}]`);s.onclick
 const pane=(pre,n)=>document.querySelectorAll(`[data-pane^="${pre}:"]`).forEach(p=>p.hidden=p.dataset.pane!==pre+':'+n);
 $('lvl').onchange=$('lq').oninput=paintLog;
 
-// ---- Instalador (búsqueda e instalación de mods: real; el resto, vista previa)
-const inst={kind:'mod'};
+// ---- Instalador
+const inst={kind:'mod',offset:0,tok:0},ONLY={ver:1,own:1,packs:1},compact=n=>Intl.NumberFormat('es',{notation:'compact'}).format(n);
+const PLUG=['paper','purpur'];
+async function srv(){
+  Object.assign(SERVER,await api('/api/version'));$('cur').textContent=`${SERVER.loader} ${SERVER.mc}`;
+  if(!inst.init){inst.init=1;$('sw').value=SERVER.loader;if(SERVER.loader!=='vanilla')$('ld').value=SERVER.loader;$('gv').value=SERVER.mc;if(PLUG.includes(SERVER.loader))inst.kind='plugin';mcList()}
+}
 function compat(){
   const k=inst.kind,m=[];
-  if($('ld').value!==SERVER.loader||$('gv').value.trim()!==SERVER.mc)m.push(`Tu server corre ${SERVER.loader} ${SERVER.mc}; esta selección no es compatible sin cambiar de versión.`);
-  if(k==='plugin')m.push('Los plugins solo funcionan en Paper, Purpur o Spigot, no en Fabric.');
-  if(k==='modpack')m.push('Un modpack reemplaza tus mods y puede alterar el mundo.');
-  m.push('Haz un backup antes de instalar o actualizar.');$('compat').textContent=m.join(' ');
+  if($('ld').value!==SERVER.loader||$('gv').value.trim()!==SERVER.mc)m.push(`Tu server corre ${SERVER.loader} ${SERVER.mc}; para instalar esto tendrías que cambiar de versión.`);
+  if(k==='plugin'&&!PLUG.includes(SERVER.loader))m.push('Los plugins solo funcionan en Paper o Purpur.');
+  if(k==='modpack')m.push('El modpack se guarda como .zip en «Mis modpacks»; no se instala en el server.');
+  m.push('Haz una copia del mundo antes de instalar o actualizar.');$('compat').textContent=m.join(' ');
 }
+const segOn=n=>document.querySelectorAll('[data-seg=inst] button').forEach(b=>b.classList.toggle('on',b.dataset.s===n));
 seg('inst',n=>{
-  if(n==='ver'||n==='own'){pane('inst',n);return}
-  inst.kind=n;if(n==='plugin')$('ld').value='paper';else if($('ld').value==='paper')$('ld').value='fabric';pane('inst','find');$('results').replaceChildren();compat()});
-$('ld').onchange=$('gv').oninput=compat;
-$('sf').onsubmit=async e=>{
-  e.preventDefault();compat();$('results').textContent='Buscando…';
+  if(ONLY[n]){pane('inst',n);if(n==='ver')loadVer();if(n==='packs')packs();return}
+  inst.kind=n;$('ld').value=n==='plugin'?(PLUG.includes(SERVER.loader)?SERVER.loader:'paper'):(['vanilla',...PLUG].includes(SERVER.loader)?'fabric':SERVER.loader);
+  pane('inst','find');mcList();find(true)});
+let st;const sched=()=>{clearTimeout(st);st=setTimeout(()=>find(true),350)};
+$('ld').onchange=()=>{mcList();sched()};$('gv').oninput=$('q').oninput=sched;
+$('sf').onsubmit=e=>{e.preventDefault();find(true)};$('more').onclick=()=>find(false);
+async function mcList(){
+  const l=$('ld').value;if(!SERVER.loaders?.includes(l))return $('mcv').replaceChildren();
+  try{$('mcv').replaceChildren(...(await api('/api/version/'+l)).versions.map(v=>el('option',{value:v})))}catch{}
+}
+async function find(reset){
+  const tok=++inst.tok;if(reset){inst.offset=0;$('results').replaceChildren()}compat();$('more').hidden=true;$('rstate').textContent='Buscando…';
   const facets=[[`project_type:${inst.kind}`],[`versions:${$('gv').value.trim()}`],[`categories:${$('ld').value}`]];
   try{
-    const d=await(await fetch('https://api.modrinth.com/v2/search?limit=12&query='+encodeURIComponent($('q').value)+'&facets='+encodeURIComponent(JSON.stringify(facets)))).json();
-    $('results').replaceChildren(...(d.hits.length?d.hits.map(h=>el('div',{className:'res'},el('img',{src:h.icon_url||'data:,',alt:''}),el('div',{},el('b',{textContent:h.title}),el('p',{textContent:h.description})),
-      el('span',{className:'dim num',title:'Descargas',textContent:Intl.NumberFormat('es',{notation:'compact'}).format(h.downloads)}),
-      el('button',{className:'btn sm primary',textContent:'Instalar',onclick:e=>install(h,e.target)}))):[el('div',{className:'empty',textContent:'Sin resultados para esta versión y loader.'})]));
-  }catch{$('results').textContent='No se pudo conectar con Modrinth.'}
-};
+    const d=await(await fetch('https://api.modrinth.com/v2/search?limit=15&index='+($('q').value?'relevance':'downloads')+'&offset='+inst.offset+'&query='+encodeURIComponent($('q').value)+'&facets='+encodeURIComponent(JSON.stringify(facets)))).json();
+    if(tok!==inst.tok)return;
+    $('rstate').textContent=d.total_hits?`${d.total_hits} disponibles para ${$('ld').value} ${$('gv').value}`:'No hay resultados para esta versión y loader.';
+    $('results').append(...d.hits.map(row));inst.offset+=d.hits.length;$('more').hidden=inst.offset>=d.total_hits;
+  }catch{if(tok===inst.tok)$('rstate').textContent='No se pudo conectar con Modrinth.'}
+}
+function row(h){
+  const det=el('div',{hidden:true,className:'note',style:'background:var(--bg);border-color:var(--line);color:var(--ink);margin:0 0 8px'});
+  return el('div',{},el('div',{className:'res'},el('img',{src:h.icon_url||'data:,',alt:''}),el('div',{},el('b',{textContent:h.title}),el('p',{textContent:h.description})),
+    el('span',{className:'dim num',title:'Descargas',textContent:compact(h.downloads)}),
+    el('button',{className:'btn sm',textContent:'Vista previa',onclick:()=>preview(h,det)}),
+    el('button',{className:'btn sm primary',textContent:inst.kind==='modpack'?'Preparar .zip':'Instalar',onclick:e=>install(h,e.currentTarget)})),det);
+}
+async function preview(h,det){
+  det.hidden=!det.hidden;if(det.hidden||det.dataset.ok)return;det.dataset.ok=1;det.textContent='Cargando…';
+  const q=`loaders=${encodeURIComponent(JSON.stringify([$('ld').value]))}&game_versions=${encodeURIComponent(JSON.stringify([$('gv').value.trim()]))}`;
+  try{
+    const v=(await(await fetch(`https://api.modrinth.com/v2/project/${encodeURIComponent(h.slug)}/version?${q}`)).json())[0],img=h.featured_gallery||h.gallery?.[0],f=v&&(v.files.find(x=>x.primary)||v.files[0]);
+    det.replaceChildren(...(img?[el('img',{src:img,alt:'',style:'width:100%;max-height:220px;object-fit:cover;border-radius:8px;margin-bottom:10px'})]:[]),
+      el('div',{className:'row',style:'margin-bottom:8px'},...h.categories.slice(0,6).map(c=>el('span',{className:'pill',textContent:c}))),
+      el('div',{className:'dim',textContent:`Por ${h.author} · actualizado ${h.date_modified.slice(0,10)} · ${compact(h.downloads)} descargas`}),
+      v?el('div',{style:'margin-top:8px'},'Versión compatible: ',el('b',{className:'mono',textContent:v.version_number}),` · ${f.filename} · ${(f.size/1e6).toFixed(1)} MB · ${v.dependencies.filter(d=>d.dependency_type==='required').length} dependencias requeridas`):el('div',{style:'margin-top:8px',textContent:'No hay versión publicada para esta combinación.'}),
+      el('div',{style:'margin-top:8px'},el('a',{href:`https://modrinth.com/${h.project_type}/${encodeURIComponent(h.slug)}`,target:'_blank',rel:'noopener',textContent:'Abrir en Modrinth',style:'color:var(--a)'})));
+  }catch{det.textContent='No se pudo cargar la vista previa.';delete det.dataset.ok}
+}
 async function install(h,b){
-  if(inst.kind!=='mod'||$('ld').value!==SERVER.loader||$('gv').value.trim()!==SERVER.mc){say('Vista previa: instalar esto requiere un endpoint nuevo o cambiar la versión del server');return}
+  const l=$('ld').value,v=$('gv').value.trim();
+  if(inst.kind==='modpack'){b.disabled=true;try{await api('/api/modpacks','POST',{slug:h.slug,loader:l,mc:v});say('Preparando el .zip de '+h.title+'…');segOn('packs');pane('inst','packs');pollJobs()}catch{}b.disabled=false;return}
+  if(l!==SERVER.loader||v!==SERVER.mc)return say(`Tu server corre ${SERVER.loader} ${SERVER.mc}. Cambia de versión primero.`);
   b.disabled=true;b.textContent='Instalando…';
-  try{if($('bk').checked)await makeBackup('antes-de-'+h.slug);
-    const d=await api('/api/modrinth','POST',{slug:h.slug});say(d.added.length?'Instalado: '+d.added.join(', ')+'. '+restart:'Ya estaba instalado.');b.textContent='Instalado';refresh()}
+  try{const d=await api('/api/modrinth','POST',{slug:h.slug});say(d.added.length?'Instalado: '+d.added.join(', ')+'. '+restart:'Ya estaba instalado.');b.textContent='Instalado';refresh()}
   catch{b.textContent='Instalar';b.disabled=false}
 }
-$('swgo').onclick=()=>{if(confirm(`Cambiar a ${$('sw').value} ${$('mv').value} reinicia el server. ¿Crear backup y seguir?`))say('Vista previa: falta el endpoint de cambio de versión')};
+
+// Cambio de versión
+async function loadVer(){
+  const l=$('sw').value;
+  try{const d=await api('/api/version/'+l);$('mv').replaceChildren(...d.versions.map(v=>el('option',{textContent:v})));if(l===SERVER.loader&&d.versions.includes(SERVER.mc))$('mv').value=SERVER.mc}catch{}
+}
+$('sw').onchange=loadVer;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+$('swgo').onclick=async()=>{
+  const l=$('sw').value,m=$('mv').value;
+  if(!SERVER.launcher_ok)return say('Ejecuta instalar.sh y acepta el lanzador del panel para poder cambiar de versión');
+  if(l===SERVER.loader&&m===SERVER.mc)return say('Ya estás en esa versión');
+  if(!confirm(`Cambiar a ${l} ${m}?\n\n• Se apagará el server\n• Tus mods actuales se guardan aparte\n• Bajar de versión puede dañar el mundo: haz una copia`))return;
+  $('swgo').disabled=true;
+  try{
+    let s=(await api('/api/status')).state;
+    if(s!=='inactive'&&s!=='failed'){say('Apagando el server…');await api('/api/power/stop','POST');
+      for(let i=0;i<45&&s!=='inactive'&&s!=='failed';i++){await sleep(2000);s=(await api('/api/status')).state}
+      if(s!=='inactive'&&s!=='failed')throw say('El server no se apagó a tiempo')}
+    await api('/api/version','POST',{loader:l,mc:m});say('Cambiando a '+l+' '+m+'…');pollJobs();
+  }catch{}finally{$('swgo').disabled=false}
+};
+
+// Tareas en segundo plano y modpacks guardados
+let jt,wasRunning=false;
+function renderJobs(jobs){
+  document.querySelectorAll('.jobbox').forEach(bx=>{
+    const j=jobs.find(x=>x.kind===bx.dataset.kind);
+    bx.replaceChildren(...(j?[el('div',{className:'note',style:j.state==='error'?'background:#ef4b5f14;border-color:#ef4b5f66;color:#ffb3bd':j.state==='done'?'background:#10b98114;border-color:#10b98155;color:var(--a)':''},
+      `${j.kind==='switch'?'Cambio a':'Modpack'} ${j.title}: ${j.state==='running'?j.msg:j.state==='done'?'completado':'error · '+j.msg}`,
+      ...(j.state==='running'&&j.total?[el('div',{className:'bar'},el('i',{style:`width:${100*j.done/j.total}%`}))]:[]))]:[]));
+  });
+}
+async function pollJobs(){
+  clearTimeout(jt);const d=await api('/api/jobs'),run=d.jobs.some(j=>j.state==='running');renderJobs(d.jobs);
+  if(run)jt=setTimeout(pollJobs,1500);else if(wasRunning){srv().then(compat);packs();refresh()}
+  wasRunning=run;
+}
+async function packs(){
+  const d=await api('/api/modpacks');
+  $('packlist').replaceChildren(...(d.packs.length?d.packs.map(p=>el('li',{},el('span',{},p.name,el('div',{className:'dim num',style:'font-size:.78rem',textContent:(p.size/1e6).toFixed(1)+' MB'})),
+    el('a',{className:'btn sm primary',href:'/api/modpacks/'+encodeURIComponent(p.name)+'/download',textContent:'Descargar',style:'text-decoration:none'}),
+    el('button',{className:'btn sm danger',title:'Borrar',onclick:async()=>{if(confirm('¿Borrar '+p.name+'?')){await api('/api/modpacks/'+encodeURIComponent(p.name),'DELETE');packs()}}},icon('trash')))):[el('li',{className:'empty',textContent:'Aún no hay modpacks. Pulsa «Preparar .zip» en uno.'})]));
+}
 
 // ---- Mundo
 const worlds=[];

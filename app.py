@@ -1,17 +1,34 @@
 #!/usr/bin/env python3
 """Panel web para el server de Minecraft (systemd: minecraft@survival)."""
-import hmac, json, os, re, shutil, subprocess, threading, time, urllib.parse, urllib.request
+import hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.parse, urllib.request, zipfile
+from concurrent.futures import ThreadPoolExecutor
 from collections import deque
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from flask import Flask, Response, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
 NAME = "survival"
 ROOT = Path("/opt/minecraft") / NAME
-MODS = ROOT / "mods"
 FIFO = f"/run/minecraft/{NAME}.stdin"
 UNIT = f"minecraft@{NAME}"
-MC, LOADER = "1.21.1", "fabric"
+CFG = ROOT / "loader.json"
+LOADERS = ("vanilla", "fabric", "forge", "neoforge", "paper", "purpur")
+MR_LOADERS = {"fabric": ["fabric"], "forge": ["forge"], "neoforge": ["neoforge"],
+              "paper": ["paper", "spigot", "bukkit"], "purpur": ["purpur", "paper", "spigot", "bukkit"]}
+
+
+def cfg():
+    try:
+        d = json.loads(CFG.read_text())
+        return d["loader"], d["mc"]
+    except (OSError, ValueError, KeyError):
+        return "fabric", "1.21.1"  # valores originales del panel
+
+
+def mods_dir():
+    d = ROOT / ("plugins" if cfg()[0] in ("paper", "purpur") else "mods")
+    d.mkdir(exist_ok=True)
+    return d
 PASSWORD = os.environ["PANEL_PASSWORD"]
 
 app = Flask(__name__)
@@ -33,7 +50,7 @@ def active():
 
 
 def mod_path(name):
-    p = MODS / Path(name).name
+    p = mods_dir() / Path(name).name
     if not p.is_file() or not p.name.endswith((".jar", ".jar.disabled")):
         raise ValueError("Mod no encontrado")
     return p
@@ -56,7 +73,7 @@ def status():
     mem = dict(l.split(":", 1) for l in open("/proc/meminfo"))
     kb = lambda k: int(mem[k].split()[0])
     disk = shutil.disk_usage(ROOT)
-    mods = sorted(p.name for p in MODS.iterdir() if p.name.endswith((".jar", ".jar.disabled")))
+    mods = sorted(p.name for p in mods_dir().iterdir() if p.name.endswith((".jar", ".jar.disabled")))
     text = "\n".join(l for l in text.splitlines() if not NOISE.search(l))
     return jsonify(state=active(), log=text, mods=mods,
                    ram=f"{(kb('MemTotal') - kb('MemAvailable')) / 1048576:.1f} de {kb('MemTotal') / 1048576:.1f} GB",
@@ -94,7 +111,7 @@ def upload():
         name = secure_filename(f.filename)
         if not name.endswith(".jar"):
             raise ValueError("Solo archivos .jar")
-        f.save(MODS / name)
+        f.save(mods_dir() / name)
     return jsonify(ok=True)
 
 
@@ -102,7 +119,7 @@ def upload():
 def toggle(name):
     p = mod_path(name)
     new = p.name.removesuffix(".disabled") if p.name.endswith(".disabled") else p.name + ".disabled"
-    p.rename(MODS / new)
+    p.rename(mods_dir() / new)
     return jsonify(ok=True)
 
 
@@ -113,14 +130,17 @@ def delete(name):
 
 
 def fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "mcpanel/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "mcpanel/1.0 (self-hosted minecraft panel)"})
     return urllib.request.urlopen(req, timeout=30)
 
 
 @app.post("/api/modrinth")
 def modrinth():
     pending, seen, added = [request.json["slug"].strip()], set(), []
-    query = urllib.parse.urlencode({"loaders": json.dumps([LOADER]), "game_versions": json.dumps([MC])})
+    LOADER, MC = cfg()
+    if LOADER == "vanilla":
+        raise ValueError("Vanilla no admite mods: cambia a Fabric, Forge, NeoForge, Paper o Purpur")
+    query = urllib.parse.urlencode({"loaders": json.dumps(MR_LOADERS[LOADER]), "game_versions": json.dumps([MC])})
     while pending:
         project = pending.pop()
         if project in seen:
@@ -129,12 +149,12 @@ def modrinth():
         with fetch(f"https://api.modrinth.com/v2/project/{urllib.parse.quote(project, safe='')}/version?{query}") as r:
             versions = json.load(r)
         if not versions:
-            raise ValueError(f"{project} no tiene versión para Fabric {MC}")
+            raise ValueError(f"{project} no tiene versión para {LOADER} {MC}")
         v = versions[0]
         file = next((f for f in v["files"] if f["primary"]), v["files"][0])
         name = secure_filename(file["filename"])
-        if not (MODS / name).exists():
-            with fetch(file["url"]) as r, open(MODS / name, "wb") as out:
+        if not (mods_dir() / name).exists():
+            with fetch(file["url"]) as r, open(mods_dir() / name, "wb") as out:
                 shutil.copyfileobj(r, out)
             added.append(name)
         pending += [d["project_id"] for d in v["dependencies"]
@@ -315,6 +335,332 @@ def stats():
 @app.get("/")
 def index():
     return (Path(__file__).parent / "index.html").read_text()
+
+
+# ---------- Tareas en segundo plano ----------
+JOBS, JOB_LOCK, CACHE = {}, threading.Lock(), {}
+
+
+def start_job(kind, title, fn):
+    with JOB_LOCK:
+        if any(j["state"] == "running" for j in JOBS.values()):
+            raise ValueError("Hay otra tarea en curso; espera a que termine")
+        job = dict(id=str(time.time_ns()), kind=kind, title=title, state="running", msg="Iniciando…", done=0, total=0)
+        JOBS[job["id"]] = job
+        for k in sorted(JOBS)[:-8]:
+            del JOBS[k]
+
+    def run():
+        try:
+            fn(job)
+            job.update(state="done", msg="Listo")
+        except Exception as e:
+            app.logger.warning("Tarea %s falló: %s", kind, e)
+            job.update(state="error", msg=str(e)[:300])
+    threading.Thread(target=run, daemon=True).start()
+
+
+@app.get("/api/jobs")
+def jobs():
+    return jsonify(jobs=sorted(JOBS.values(), key=lambda j: j["id"], reverse=True))
+
+
+def get_json(url):
+    with fetch(url) as r:
+        return json.load(r)
+
+
+def cached(key, fn, ttl=600):
+    t, v = CACHE.get(key, (0, None))
+    if v is None or time.time() - t > ttl:
+        v = fn()
+        CACHE[key] = (time.time(), v)
+    return v
+
+
+def download(url, dest, algo=None, digest=None):
+    h = hashlib.new(algo) if algo else None
+    with fetch(url) as r, open(dest, "wb") as out:
+        for chunk in iter(lambda: r.read(1 << 16), b""):
+            out.write(chunk)
+            if h:
+                h.update(chunk)
+    if h and h.hexdigest() != digest:
+        Path(dest).unlink(missing_ok=True)
+        raise ValueError("La descarga está corrupta (el hash no coincide)")
+
+
+# ---------- Cambio de versión y loader ----------
+MOJANG = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+FORGE_PROMOS = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+FORGE_MAVEN = "https://maven.minecraftforge.net/net/minecraftforge/forge"
+NEO_API = "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge"
+NEO_MAVEN = "https://maven.neoforged.net/releases/net/neoforged/neoforge"
+RELEASE = re.compile(r"\d+(\.\d+)+")
+LAUNCHER_DROPIN = Path("/etc/systemd/system/minecraft@.service.d/panel-launcher.conf")
+
+
+def vkey(s):
+    return [int(x) for x in re.findall(r"\d+", s)]
+
+
+def neo_mc(v):
+    a, b = (v.split(".") + ["0"])[:2]
+    return (f"1.{a}" if b == "0" else f"1.{a}.{b}") if int(a) < 26 else f"{a}.{b}"
+
+
+def neo_pick(mc):
+    p = mc.split(".")
+    p = p[1:] if p[0] == "1" else p
+    prefix = ".".join((p + ["0"])[:2]) + "."
+    cands = [v for v in get_json(NEO_API)["versions"] if v.startswith(prefix)]
+    if not cands:
+        raise ValueError(f"No hay NeoForge para {mc}")
+    return max([v for v in cands if re.fullmatch(r"[\d.]+", v)] or cands, key=vkey)
+
+
+def forge_slug(mc):
+    promos = get_json(FORGE_PROMOS)["promos"]
+    v = promos.get(f"{mc}-recommended") or promos.get(f"{mc}-latest")
+    if not v:
+        raise ValueError(f"No hay Forge para {mc}")
+    return f"{mc}-{v}"
+
+
+VERSION_LISTS = {
+    "vanilla": lambda: [v["id"] for v in get_json(MOJANG)["versions"] if v["type"] == "release"],
+    "fabric": lambda: [v["version"] for v in get_json("https://meta.fabricmc.net/v2/versions/game") if v["stable"]],
+    "paper": lambda: [v for g in get_json("https://fill.papermc.io/v3/projects/paper")["versions"].values()
+                      for v in g if RELEASE.fullmatch(v)],
+    "purpur": lambda: [v for v in get_json("https://api.purpurmc.org/v2/purpur")["versions"] if RELEASE.fullmatch(v)],
+    "forge": lambda: [k.rsplit("-", 1)[0] for k in get_json(FORGE_PROMOS)["promos"]
+                      if RELEASE.fullmatch(k.rsplit("-", 1)[0]) and vkey(k.rsplit("-", 1)[0]) >= [1, 17]],
+    "neoforge": lambda: [neo_mc(v) for v in get_json(NEO_API)["versions"] if v.split(".")[0].isdigit()],
+}
+
+
+@app.get("/api/version")
+def version_info():
+    loader, mc = cfg()
+    return jsonify(loader=loader, mc=mc, state=active(), loaders=LOADERS, launcher_ok=LAUNCHER_DROPIN.exists())
+
+
+@app.get("/api/version/<loader>")
+def version_list(loader):
+    if loader not in VERSION_LISTS:
+        raise ValueError("Loader inválido")
+    return jsonify(versions=sorted(set(cached(loader, VERSION_LISTS[loader])), key=vkey, reverse=True)[:60])
+
+
+def jar_source(loader, mc):
+    # Devuelve (url, algoritmo, hash) del jar del server
+    if loader == "vanilla":
+        v = next((x for x in get_json(MOJANG)["versions"] if x["id"] == mc), None)
+        if not v:
+            raise ValueError(f"Vanilla {mc} no existe")
+        d = get_json(v["url"])["downloads"]["server"]
+        return d["url"], "sha1", d["sha1"]
+    if loader == "paper":
+        for b in get_json(f"https://fill.papermc.io/v3/projects/paper/versions/{mc}/builds"):
+            if b["channel"] in ("STABLE", "RECOMMENDED"):
+                d = b["downloads"]["server:default"]
+                return d["url"], "sha256", d["checksums"]["sha256"]
+        raise ValueError(f"Paper {mc} no tiene una build estable todavía")
+    if loader == "purpur":
+        if mc not in get_json("https://api.purpurmc.org/v2/purpur")["versions"]:
+            raise ValueError(f"Purpur {mc} no existe")
+        return f"https://api.purpurmc.org/v2/purpur/{mc}/latest/download", None, None
+    # fabric
+    loaders = [x["loader"]["version"] for x in get_json(f"https://meta.fabricmc.net/v2/versions/loader/{mc}") if x["loader"]["stable"]]
+    installers = [x["version"] for x in get_json("https://meta.fabricmc.net/v2/versions/installer") if x["stable"]]
+    if not loaders or not installers:
+        raise ValueError(f"Fabric {mc} no existe")
+    return f"https://meta.fabricmc.net/v2/versions/loader/{mc}/{loaders[0]}/{installers[0]}/server/jar", None, None
+
+
+def swap_mods(old, new):
+    # Guarda los mods de la versión anterior y recupera los de la nueva si ya existían
+    if old == new:
+        return
+    base = ROOT / "mods_guardados"
+    base.mkdir(exist_ok=True)
+    for d in (ROOT / "mods", ROOT / "plugins"):
+        if d.is_dir() and any(d.iterdir()):
+            dest = base / f"{old[0]}-{old[1]}-{d.name}"
+            if dest.exists():
+                dest = base / f"{dest.name}-{int(time.time())}"
+            shutil.move(str(d), dest)
+    target = ROOT / ("plugins" if new[0] in ("paper", "purpur") else "mods")
+    saved = base / f"{new[0]}-{new[1]}-{target.name}"
+    if saved.is_dir():
+        shutil.move(str(saved), target)
+    target.mkdir(exist_ok=True)
+
+
+def do_switch(job, loader, mc):
+    old = cfg()
+    jar = None
+    if loader in ("forge", "neoforge"):
+        java = shutil.which("java")
+        if not java:
+            raise ValueError("No se encontró Java en el sistema")
+        if loader == "forge":
+            slug = forge_slug(mc)
+            url = f"{FORGE_MAVEN}/{slug}/forge-{slug}-installer.jar"
+            args = f"libraries/net/minecraftforge/forge/{slug}/unix_args.txt"
+        else:
+            slug = neo_pick(mc)
+            url = f"{NEO_MAVEN}/{slug}/neoforge-{slug}-installer.jar"
+            args = f"libraries/net/neoforged/neoforge/{slug}/unix_args.txt"
+        installer = ROOT / ".installer.jar"
+        job["msg"] = "Descargando el instalador…"
+        download(url, installer)
+        job["msg"] = "Instalando (puede tardar unos minutos)…"
+        try:
+            r = subprocess.run([java, "-jar", str(installer), "--installServer"], cwd=ROOT,
+                               capture_output=True, text=True, timeout=1500)
+        finally:
+            installer.unlink(missing_ok=True)
+        if r.returncode or not (ROOT / args).exists():
+            raise ValueError("Falló el instalador: " + (r.stdout + r.stderr)[-300:])
+        tail = "@" + args
+    else:
+        url, algo, digest = jar_source(loader, mc)
+        jar = f"server-{loader}-{mc}.jar"
+        job["msg"] = "Descargando el server…"
+        download(url, ROOT / jar, algo, digest)
+        tail = "-jar " + jar
+    job["msg"] = "Aplicando el cambio…"
+    swap_mods(old, (loader, mc))
+    if not (ROOT / "jvm.args").exists():
+        (ROOT / "jvm.args").write_text("-Xms2G -Xmx4G\n")
+    sh = ROOT / "start.sh"
+    sh.write_text(f'#!/bin/bash\ncd "$(dirname "$0")"\nexec java $(cat jvm.args) {tail} nogui "$@"\n')
+    sh.chmod(0o755)
+    CFG.write_text(json.dumps(dict(loader=loader, mc=mc)))
+    for f in ROOT.glob("server-*.jar"):
+        if f.name != jar:
+            f.unlink()
+
+
+@app.post("/api/version")
+def switch_version():
+    loader, mc = request.json["loader"], request.json["mc"].strip()
+    if loader not in LOADERS:
+        raise ValueError("Loader inválido")
+    if not re.fullmatch(r"[0-9][0-9A-Za-z.\-]{0,24}", mc):
+        raise ValueError("Versión inválida")
+    if not LAUNCHER_DROPIN.exists():
+        raise ValueError("Falta el lanzador del panel: ejecuta instalar.sh y acepta usarlo")
+    if active() not in ("inactive", "failed"):
+        raise ValueError("Apaga el server antes de cambiar de versión")
+    if shutil.disk_usage(ROOT).free < 3e9:
+        raise ValueError("Queda poco espacio en disco")
+    start_job("switch", f"{loader} {mc}", lambda j: do_switch(j, loader, mc))
+    return jsonify(ok=True)
+
+
+# ---------- Modpacks → .zip descargable ----------
+PACKS = Path("/opt/minecraft/modpacks")
+PACK_HOSTS = ("cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com")
+
+
+def safe_rel(p):
+    q = PurePosixPath(p.replace("\\", "/"))
+    if q.is_absolute() or ".." in q.parts or not q.parts:
+        raise ValueError("Ruta insegura dentro del modpack: " + p)
+    return str(q)
+
+
+def pack_file(f):
+    url = f["downloads"][0]
+    u = urllib.parse.urlparse(url)
+    if u.scheme != "https" or u.hostname not in PACK_HOSTS:
+        raise ValueError("Origen de descarga no permitido: " + str(u.hostname))
+    for i in range(3):
+        try:
+            with fetch(url) as r:
+                data = r.read()
+            break
+        except OSError:
+            if i == 2:
+                raise
+            time.sleep(1 + i)
+    if hashlib.sha512(data).hexdigest() != f["hashes"]["sha512"]:
+        raise ValueError("Hash inválido en " + f["path"])
+    return data
+
+
+def build_pack(job, project, loader, mc):
+    q = urllib.parse.urlencode({"loaders": json.dumps(MR_LOADERS.get(loader, [loader])), "game_versions": json.dumps([mc])})
+    versions = get_json(f"https://api.modrinth.com/v2/project/{urllib.parse.quote(project, safe='')}/version?{q}")
+    v = next((x for x in versions if any(f["filename"].endswith(".mrpack") for f in x["files"])), None)
+    if not v:
+        raise ValueError(f"{project} no tiene versión para {loader} {mc}")
+    mf = next(f for f in v["files"] if f["filename"].endswith(".mrpack"))
+    PACKS.mkdir(exist_ok=True)
+    tmp, part = PACKS / f".{job['id']}.mrpack", PACKS / f".{job['id']}.part"
+    final = PACKS / secure_filename(f"{project}-{v['version_number']}-{loader}-{mc}.zip")
+    try:
+        job["msg"] = "Descargando el modpack…"
+        download(mf["url"], tmp, "sha512", mf["hashes"]["sha512"])
+        with zipfile.ZipFile(tmp) as z, zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as zo:
+            idx = json.loads(z.read("modrinth.index.json"))
+            files = [f for f in idx["files"] if f.get("env", {}).get("client") != "unsupported"]
+            job["total"] = len(files)
+            for i in range(0, len(files), 8):
+                batch = files[i:i + 8]
+                job["msg"] = f"Descargando mods ({job['done']}/{len(files)})"
+                with ThreadPoolExecutor(8) as ex:
+                    datas = list(ex.map(pack_file, batch))
+                for f, d in zip(batch, datas):
+                    zo.writestr(safe_rel(f["path"]), d)
+                    job["done"] += 1
+            extra = {}
+            for pre in ("overrides/", "client-overrides/"):  # client-overrides pisa a overrides
+                for info in z.infolist():
+                    if info.filename.startswith(pre) and not info.is_dir():
+                        extra[safe_rel(info.filename[len(pre):])] = z.read(info)
+            for rel, data in extra.items():
+                zo.writestr(rel, data)
+            zo.writestr("LEEME.txt", f"{idx.get('name', project)} {idx.get('versionId', '')}\n"
+                        f"Requiere: {json.dumps(idx.get('dependencies', {}))}\n"
+                        "Instala el loader indicado y extrae este zip en la carpeta de tu instancia.\n")
+        part.replace(final)
+    finally:
+        tmp.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+
+
+@app.post("/api/modpacks")
+def modpack_create():
+    b = request.json
+    project, loader, mc = b["slug"].strip(), b["loader"], b["mc"].strip()
+    if not re.fullmatch(r"[\w.\-]{1,64}", project) or not re.fullmatch(r"[a-z]{3,10}", loader) \
+            or not re.fullmatch(r"[0-9][0-9A-Za-z.\-]{0,24}", mc):
+        raise ValueError("Datos inválidos")
+    if shutil.disk_usage(ROOT).free < 3e9:
+        raise ValueError("Queda poco espacio en disco")
+    start_job("modpack", project, lambda j: build_pack(j, project, loader, mc))
+    return jsonify(ok=True)
+
+
+@app.get("/api/modpacks")
+def modpack_list():
+    PACKS.mkdir(exist_ok=True)
+    items = sorted(PACKS.glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True)
+    return jsonify(packs=[dict(name=x.name, size=x.stat().st_size) for x in items])
+
+
+@app.get("/api/modpacks/<name>/download")
+def modpack_download(name):
+    return send_from_directory(PACKS, name, as_attachment=True)
+
+
+@app.delete("/api/modpacks/<name>")
+def modpack_delete(name):
+    (PACKS / Path(name).name).unlink()
+    return jsonify(ok=True)
 
 
 if __name__ == "__main__":
