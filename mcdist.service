@@ -1,0 +1,29 @@
+[Unit]
+Description=Distribucion publica de mods (solo lectura)
+After=network.target
+
+[Service]
+# Usuario temporal sin permisos: no es "minecraft" ni root
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -I /opt/mcdist/distribucion.py
+Environment=DIST_ROOT=/opt/minecraft/publico DIST_HOST=127.0.0.1 DIST_PORT=8081
+EnvironmentFile=-/etc/mcdist.env
+Restart=on-failure
+
+# Aislamiento: solo puede LEER la carpeta pública; el resto del servidor no existe para él
+ReadOnlyPaths=/opt/minecraft/publico
+InaccessiblePaths=-/opt/minecraft/survival -/opt/minecraft/nube -/opt/minecraft/modpacks -/opt/minecraft/mods_guardados -/opt/mcpanel -/etc/mcpanel.env
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

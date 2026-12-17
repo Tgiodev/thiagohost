@@ -1,0 +1,5 @@
+# Mods que NO deben llegar a los jugadores (solo sirven en el servidor).
+# Un nombre o patrón por línea, por ejemplo:
+#   spark-fabric.jar
+#   *-server-only*.jar
+# Después ejecuta: sudo publicar-mods
