@@ -1,0 +1,151 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Thiago Hosting</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#120f24;--side:#191531;--card:#221d42;--line:#352e61;--ink:#eeeaff;--dim:#a49ecb;--a:#9b7bff;--b:#3fe0c5;--red:#ef5d72}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Outfit,system-ui,sans-serif;display:flex;min-height:100vh}
+nav{width:220px;background:var(--side);padding:20px 12px;flex:none}
+.logo{font-size:1.35rem;font-weight:800;margin:0 8px 24px}.logo i{display:inline-block;width:18px;height:18px;margin-right:8px;background:var(--b);box-shadow:inset -5px -5px 0 var(--a)}
+nav button{display:block;width:100%;text-align:left;background:none;margin-bottom:4px}nav button.on{background:var(--card);box-shadow:inset 4px 0 var(--b)}
+button,input,select{font:inherit;color:var(--ink);border:0;border-radius:8px;padding:8px 14px;background:var(--line)}
+button{cursor:pointer}button:hover{filter:brightness(1.2)}:focus-visible{outline:2px solid var(--b)}
+.go{background:#24785f}.red{background:#8f2e45}
+main{flex:1;min-width:0;padding:20px;max-width:1150px}
+.box{background:var(--card);border-radius:14px;padding:18px;margin-bottom:16px;min-width:0}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row input:not([type]){flex:1;min-width:0}
+h1{margin:0;font-size:1.4rem}h2{margin:0 0 12px;font-size:1.1rem}.dim{color:var(--dim)}
+.banner{height:110px;border-radius:14px;margin-bottom:16px;background:linear-gradient(transparent 55%,#2f8a57 55% 70%,#5b3d35 70%),conic-gradient(at 50% 50%,#ffffff0d 25%,#0000 0 50%,#ffffff0d 0 75%,#0000 0) 0 0/44px 44px,linear-gradient(100deg,#3b2a86,#7453d6,#2aa6a0)}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}.grid b{font-size:1.7rem;display:block}canvas{width:100%;height:80px}
+pre{height:55vh;overflow:auto;background:#0b0918;padding:12px;border-radius:10px;font:12.5px/1.45 ui-monospace,monospace;white-space:pre-wrap}
+ul{list-style:none;padding:0}li{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}li span{flex:1;overflow-wrap:anywhere}
+.opt{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.sw{appearance:none;width:46px;height:26px;border-radius:20px;padding:0;cursor:pointer;flex:none;background:radial-gradient(circle 10px at 13px 50%,#fff 95%,#0000) var(--line)}
+.sw:checked{background:radial-gradient(circle 10px at 33px 50%,#fff 95%,#0000) var(--b)}
+input[type=range]{accent-color:var(--a);padding:0;width:180px}
+#msg{color:var(--b);min-height:1.5em;margin:0 0 8px}
+[hidden]{display:none!important}
+@media(max-width:700px){body{display:block}nav{width:auto;display:flex;flex-wrap:wrap;gap:4px;padding:10px}.logo{width:100%;margin:4px}nav button{width:auto}main{padding:12px}}
+</style></head><body>
+<nav><p class="logo"><i></i>Thiago Hosting</p></nav>
+<main>
+<div class="box row" style="justify-content:space-between"><div><h1>survival</h1><div class="dim" id="info">Conectando…</div></div>
+<div class="row"><button class="go" data-p="start">Encender</button><button data-p="restart">Reiniciar</button><button class="red" data-p="stop">Apagar</button></div></div>
+<div class="box" id="alert" role="alert" hidden></div>
+<p id="msg" role="status"></p>
+<div data-tab="Inicio"><div class="banner"></div><div class="grid" id="charts"></div><div class="box" id="extra"></div></div>
+<div data-tab="Consola" class="box"><pre id="log"></pre><form class="row" id="cmdf"><input id="cmd" placeholder="Escribe un comando"><button>Enviar</button></form></div>
+<div data-tab="Mods" class="box"><h2>Mods</h2><form class="row" id="mr"><input id="slug" placeholder="Nombre en Modrinth, ej: lithium" required><button>Instalar</button></form>
+<p><label>Subir .jar <input type="file" id="up" accept=".jar" multiple></label></p><ul id="mods"></ul></div>
+<div data-tab="Jugadores" class="box"><h2>Jugadores y permisos</h2><div class="row"><input id="who" placeholder="Nombre del jugador" maxlength="16"><button data-add="whitelist add">Permitir entrar</button><button data-add="op">Hacer admin</button><button data-add="kick">Expulsar</button><button class="red" data-add="ban">Banear</button></div><div id="players"></div></div>
+<div data-tab="Ajustes" class="box"><h2>Ajustes del server</h2><div id="opts"></div><p><button class="go" id="save">Guardar ajustes</button></p></div>
+<div data-tab="PC" hidden><div class="box" id="awake"></div><div class="grid" id="temps"></div><div class="box" id="fans"></div></div>
+<div data-tab="Archivos" class="box" hidden><h2>Imágenes y archivos</h2>
+<p><label>Subir (hasta 200 MB por tanda) <input type="file" id="fup" multiple></label></p>
+<div class="grid" id="gallery"></div></div>
+</main>
+<script>
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t, restart='Reinicia el server para aplicar.';
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+async function api(url,method='GET',body){
+  const o={method,headers:{'X-Panel':'1'}};
+  if(body instanceof FormData)o.body=body;else if(body){o.body=JSON.stringify(body);o.headers['Content-Type']='application/json'}
+  const r=await fetch(url,o),d=await r.json().catch(()=>({}));
+  if(!r.ok){say(d.error||'Error '+r.status);throw new Error(r.status)}
+  return d;
+}
+function tab(name){document.querySelectorAll('[data-tab]').forEach(x=>x.hidden=x.dataset.tab!==name);document.querySelectorAll('nav button').forEach(b=>b.className=b.textContent===name?'on':'');if(name==='Jugadores')players();if(name==='Ajustes')settings();if(name==='Archivos')cloud()}
+['Inicio','Consola','Mods','Jugadores','Ajustes','PC','Archivos'].forEach(n=>document.querySelector('nav').append(el('button',{textContent:n,onclick:()=>tab(n)})));
+
+async function refresh(){
+  const d=await api('/api/status');
+  const s={active:'En línea',inactive:'Apagado',activating:'Arrancando',deactivating:'Apagando',failed:'Falló'}[d.state]||d.state;
+  $('info').textContent=`${s} · ${location.hostname}:25565 · ${d.disk}`;
+  const log=$('log'),bottom=log.scrollHeight-log.scrollTop-log.clientHeight<30;log.textContent=d.log;if(bottom)log.scrollTop=log.scrollHeight;
+  $('mods').replaceChildren(...d.mods.map(name=>{
+    const off=name.endsWith('.disabled'),url='/api/mods/'+encodeURIComponent(name);
+    return el('li',{},el('span',{textContent:name.replace('.disabled',''),className:off?'dim':''}),
+      el('input',{type:'checkbox',className:'sw',checked:!off,title:'Activar o desactivar',onchange:async()=>{await api(url+'/toggle','POST');say(restart);refresh()}}),
+      el('button',{textContent:'Borrar',className:'red',onclick:async()=>{if(confirm('¿Borrar '+name+'?')){await api(url,'DELETE');say(restart);refresh()}}}))}));
+}
+
+const tps=m=>m==null?null:Math.min(20,1000/Math.max(m,1));
+const charts=[['CPU',x=>x.cpu,v=>v+' %',100],['RAM del server',x=>x.rss,v=>v+' GB'],['TPS',x=>tps(x.mspt),v=>v.toFixed(1),20],['Red (entrada y salida)',x=>x.net,v=>v.toFixed(1)+' KB/s']].map(([t,get,fmt,max])=>{
+  const b=el('b'),c=el('canvas',{width:300,height:80});$('charts').append(el('div',{className:'box'},el('span',{className:'dim',textContent:t}),b,c));return{get,fmt,max,b,c}});
+async function stats(){
+  const h=(await api('/api/stats')).history,last=h.at(-1);if(!last)return;
+  h.forEach((x,i)=>x.net=i?(x.rx+x.tx-h[i-1].rx-h[i-1].tx)/5120:0);
+  for(const k of charts){
+    const v=h.map(k.get),now=v.at(-1),top=k.max||Math.max(1,...v)*1.2,g=k.c.getContext('2d');
+    k.b.textContent=now==null?'Sin datos':k.fmt(now);g.clearRect(0,0,300,80);g.beginPath();g.moveTo(0,80);
+    v.forEach((y,i)=>g.lineTo(i*300/Math.max(1,v.length-1),78-(y||0)/top*74));
+    g.lineTo(300,80);g.fillStyle='#9b7bff44';g.fill();g.strokeStyle='#3fe0c5';g.lineWidth=2;g.stroke();
+  }
+  const p=last.players,m=Math.floor(last.up/60);
+  $('extra').textContent=`Jugadores: ${p?p[0]+' de '+p[1]+(p[2]?' ('+p[2]+')':''):'sin datos'} · Encendido: ${Math.floor(m/60)} h ${m%60} min · Temperatura: ${last.temp?last.temp.toFixed(0)+' °C':'no disponible'}`;
+}
+
+async function cmd(c){await api('/api/command','POST',{cmd:c});say('Enviado: '+c);setTimeout(players,1500)}
+async function players(){
+  const d=await api('/api/players');
+  $('players').replaceChildren(...[['Pueden entrar',d.whitelist,'whitelist remove','Quitar'],['Administradores',d.ops,'deop','Quitar admin'],['Baneados',d.banned,'pardon','Desbanear']].flatMap(([title,list,c,label])=>[
+    el('h2',{textContent:title,style:'margin-top:20px'}),el('ul',{},...list.map(n=>el('li',{},el('span',{textContent:n}),el('button',{textContent:label,onclick:()=>cmd(c+' '+n)}))))]));
+}
+document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{const n=$('who').value.trim();/^\w{1,16}$/.test(n)?cmd(b.dataset.add+' '+n):say('Escribe un nombre válido')});
+
+const OPTS=[['white-list','Solo jugadores permitidos','bool','false'],['pvp','Daño entre jugadores','bool','true'],['allow-flight','Permitir volar','bool','false'],['enable-command-block','Bloques de comandos','bool','false'],['spawn-monsters','Monstruos','bool','true'],['spawn-animals','Animales','bool','true'],['hardcore','Modo extremo','bool','false'],
+['difficulty','Dificultad',['peaceful','easy','normal','hard'],'easy'],['gamemode','Modo de juego',['survival','creative','adventure','spectator'],'survival'],
+['max-players','Máximo de jugadores',[1,50],'10'],['view-distance','Distancia de visión',[3,32],'8'],['simulation-distance','Distancia de simulación',[3,32],'5'],['spawn-protection','Protección del spawn',[0,50],'16'],['motd','Mensaje del server','text','Thiago Hosting']];
+let raw='',inputs={};
+async function settings(){
+  raw=(await api('/api/properties')).text;
+  const cur=Object.fromEntries(raw.split('\n').filter(l=>l.includes('=')&&l[0]!=='#').map(l=>[l.slice(0,l.indexOf('=')),l.slice(l.indexOf('=')+1)]));
+  $('opts').replaceChildren(...OPTS.map(([key,label,type,def])=>{
+    const v=cur[key]??def,out=el('b');let i;
+    if(type==='bool')i=el('input',{type:'checkbox',className:'sw',checked:v==='true'});
+    else if(type==='text')i=el('input',{value:v});
+    else if(typeof type[0]==='number'){i=el('input',{type:'range',min:type[0],max:type[1],value:v});out.textContent=v;i.oninput=()=>out.textContent=i.value}
+    else{i=el('select',{},...type.map(o=>el('option',{textContent:o})));i.value=v}
+    inputs[key]=i;return el('label',{className:'opt'},el('span',{textContent:label}),el('span',{className:'row'},out,i));
+  }));
+}
+$('save').onclick=async()=>{
+  const lines=raw.trimEnd().split('\n');
+  for(const [k,i] of Object.entries(inputs)){const line=k+'='+(i.type==='checkbox'?i.checked:i.value),n=lines.findIndex(l=>l.startsWith(k+'='));n<0?lines.push(line):lines[n]=line}
+  await api('/api/properties','PUT',{text:lines.join('\n')+'\n'});await settings();say('Guardado. '+restart)};
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=async()=>{if(b.dataset.p!=='start'&&!confirm(b.textContent+' desconecta a los jugadores. ¿Seguir?'))return;say(b.textContent+'…');await api('/api/power/'+b.dataset.p,'POST');say('Listo.');refresh()});
+$('cmdf').onsubmit=async e=>{e.preventDefault();await api('/api/command','POST',{cmd:$('cmd').value});$('cmd').value=''};
+$('mr').onsubmit=async e=>{e.preventDefault();say('Descargando…');const d=await api('/api/modrinth','POST',{slug:$('slug').value});say(d.added.length?'Instalado: '+d.added.join(', ')+'. '+restart:'Ya estaba instalado.');refresh()};
+$('up').onchange=async()=>{const f=new FormData();[...$('up').files].forEach(x=>f.append('files',x));say('Subiendo…');await api('/api/mods','POST',f);$('up').value='';say('Subido. '+restart);refresh()};
+tab('Inicio');refresh();stats();setInterval(refresh,3000);setInterval(stats,5000);
+const peak={};
+async function pc(){
+  const d=await api('/api/pc'), hot=[];
+  $('awake').textContent=d.awake?'Suspensión bloqueada: la PC se mantiene despierta.':'La PC puede suspenderse. Ejecuta despierta.sh para evitarlo.';
+  $('temps').replaceChildren(...d.temps.map(t=>{
+    const left=t.limit-t.temp, level=left<=0?2:left<=10?1:0, color=['#3fe0c5','#ffc857','#ef5d72'][level];
+    const text=['Normal','Cerca del límite','En el límite'][level];
+    peak[t.name]=Math.max(peak[t.name]||0,t.temp);
+    if(level)hot.push(`${text}: ${t.name} a ${t.temp.toFixed(0)} °C`);
+    const value=el('b',{textContent:t.temp.toFixed(0)+' °C'});value.style.color=color;
+    return el('div',{className:'box'},el('span',{className:'dim',textContent:t.name}),value,
+      el('meter',{max:t.limit,value:t.temp,style:'width:100%;height:16px'}),
+      el('div',{textContent:`${text}. Límite ${t.limit.toFixed(0)} °C${t.real?'':' (estimado)'} · máximo visto ${peak[t.name].toFixed(0)} °C`}));
+  }));
+  if(!d.temps.length)$('temps').textContent='No se detectan sensores. Instala lm-sensors y ejecuta sensors-detect.';
+  $('fans').textContent='Ventiladores: '+(d.fans.map(f=>`${f.name} ${f.rpm} RPM`).join(' · ')||'sin datos');
+  $('alert').hidden=!hot.length;$('alert').style.background='#8f2e45';$('alert').textContent=hot.join(' | ');
+}
+pc();setInterval(pc,5000);
+async function cloud(){
+  const d=await api('/api/files');
+  $('gallery').replaceChildren(...d.files.map(f=>{
+    const url='/files/'+encodeURIComponent(f.name), size=f.size<1e6?(f.size/1e3).toFixed(0)+' KB':(f.size/1e6).toFixed(1)+' MB';
+    const preview=f.image?el('a',{href:url,target:'_blank'},el('img',{src:url,alt:f.name,loading:'lazy',style:'width:100%;height:150px;object-fit:cover;border-radius:8px'})):el('div',{textContent:'📄',style:'height:150px;font-size:64px;text-align:center;line-height:150px'});
+    return el('div',{},preview,el('div',{textContent:f.name,style:'overflow-wrap:anywhere'}),el('div',{className:'dim',textContent:size}),
+      el('div',{className:'row'},el('a',{href:url+'?dl=1',textContent:'Descargar',style:'color:var(--b)'}),
+      el('button',{textContent:'Borrar',className:'red',onclick:async()=>{if(confirm('¿Borrar '+f.name+'?')){await api('/api/files/'+encodeURIComponent(f.name),'DELETE');cloud()}}})));
+  }));
+  if(!d.files.length)$('gallery').textContent='Aún no hay archivos. Sube el primero.';
+}
+$('fup').onchange=async()=>{const f=new FormData();[...$('fup').files].forEach(x=>f.append('files',x));say('Subiendo…');await api('/api/files','POST',f);$('fup').value='';say('Archivos subidos.');cloud()};
+</script></body></html>
